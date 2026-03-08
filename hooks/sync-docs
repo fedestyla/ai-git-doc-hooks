@@ -1,0 +1,67 @@
+#!/bin/sh
+#
+# sync-docs — git pre-commit hook
+#
+# Ensures that paired documentation files are always committed together.
+# If one file in a pair is staged but not the other, the commit is blocked.
+#
+# Configuration:
+#   Create a .docpairs file in your repo root. Each line defines a pair:
+#
+#     CLAUDE.md copilot-instructions.md
+#     README.md docs/README.md
+#
+# Install:
+#   Copy to .githooks/pre-commit (or append to an existing hook)
+#   Run: git config core.hooksPath .githooks
+#
+
+PAIRS_FILE=".docpairs"
+
+if [ ! -f "$PAIRS_FILE" ]; then
+  exit 0
+fi
+
+STAGED=$(git diff --cached --name-only)
+FAILED=0
+
+while IFS= read -r line || [ -n "$line" ]; do
+  # Skip empty lines and comments
+  case "$line" in
+    ""|\#*) continue ;;
+  esac
+
+  FILE_A=$(echo "$line" | awk '{print $1}')
+  FILE_B=$(echo "$line" | awk '{print $2}')
+
+  if [ -z "$FILE_A" ] || [ -z "$FILE_B" ]; then
+    continue
+  fi
+
+  A_STAGED=$(echo "$STAGED" | grep -c "^${FILE_A}$")
+  B_STAGED=$(echo "$STAGED" | grep -c "^${FILE_B}$")
+
+  if [ "$A_STAGED" -gt 0 ] && [ "$B_STAGED" -eq 0 ]; then
+    echo ""
+    echo "  sync-docs: '$FILE_A' was modified but '$FILE_B' was not."
+    echo "  These files must be committed together."
+    FAILED=1
+  fi
+
+  if [ "$B_STAGED" -gt 0 ] && [ "$A_STAGED" -eq 0 ]; then
+    echo ""
+    echo "  sync-docs: '$FILE_B' was modified but '$FILE_A' was not."
+    echo "  These files must be committed together."
+    FAILED=1
+  fi
+
+done < "$PAIRS_FILE"
+
+if [ "$FAILED" -eq 1 ]; then
+  echo ""
+  echo "  To skip this check: git commit --no-verify"
+  echo ""
+  exit 1
+fi
+
+exit 0

@@ -1,0 +1,109 @@
+#!/bin/sh
+#
+# ai-doc-check — git pre-commit hook
+#
+# Uses an LLM CLI to analyse staged source changes and determine whether
+# your primary documentation file needs updating. Blocks the commit with
+# specific suggestions if it does.
+#
+# Configuration (environment variables or .ai-doc-check file):
+#
+#   DOC_FILE          Path to the doc file to keep fresh (default: CLAUDE.md)
+#   WATCH_EXTENSIONS  Comma-separated extensions to watch (default: ts,tsx,js,jsx,py,go,rs)
+#   MAX_DIFF_CHARS    Max diff characters sent to the LLM (default: 12000)
+#   LLM_CMD           CLI command for one-shot LLM queries (default: claude -p)
+#
+# Install:
+#   Copy to .githooks/pre-commit (or append to an existing hook)
+#   Run: git config core.hooksPath .githooks
+#
+# Requirements:
+#   A CLI tool that accepts a prompt via stdin and prints the response to stdout.
+#   Default: Claude Code CLI (https://claude.ai/code) — `claude -p`
+#   Compatible with any CLI that follows the same interface.
+#
+
+# ─── Load config ─────────────────────────────────────────────────────────────
+
+CONFIG_FILE=".ai-doc-check"
+if [ -f "$CONFIG_FILE" ]; then
+  # shellcheck disable=SC1090
+  . "./$CONFIG_FILE"
+fi
+
+DOC_FILE="${DOC_FILE:-CLAUDE.md}"
+WATCH_EXTENSIONS="${WATCH_EXTENSIONS:-ts,tsx,js,jsx,py,go,rs}"
+MAX_DIFF_CHARS="${MAX_DIFF_CHARS:-12000}"
+LLM_CMD="${LLM_CMD:-claude -p}"
+
+# ─── Checks ──────────────────────────────────────────────────────────────────
+
+if [ ! -f "$DOC_FILE" ]; then
+  echo "  ai-doc-check: '$DOC_FILE' not found — skipping."
+  exit 0
+fi
+
+# Build the grep pattern from comma-separated extensions
+EXT_PATTERN=$(echo "$WATCH_EXTENSIONS" | sed 's/,/\\|/g')
+SOURCE_FILES=$(git diff --cached --name-only | grep -E "\.(${EXT_PATTERN})$" | grep -v "\.d\.ts$")
+
+if [ -z "$SOURCE_FILES" ]; then
+  exit 0
+fi
+
+# Check that the LLM CLI is available
+LLM_BIN=$(echo "$LLM_CMD" | awk '{print $1}')
+if ! command -v "$LLM_BIN" >/dev/null 2>&1; then
+  echo "  ai-doc-check: '$LLM_BIN' not found — skipping AI check."
+  exit 0
+fi
+
+# ─── Run ─────────────────────────────────────────────────────────────────────
+
+echo "  ai-doc-check: analysing staged changes against $DOC_FILE..."
+
+# Build extension args for git diff
+EXT_ARGS=""
+for ext in $(echo "$WATCH_EXTENSIONS" | tr ',' ' '); do
+  EXT_ARGS="$EXT_ARGS *.$ext"
+done
+
+# shellcheck disable=SC2086
+DIFF=$(git diff --cached -- $EXT_ARGS | head -c "$MAX_DIFF_CHARS")
+DOC_CONTENT=$(cat "$DOC_FILE")
+
+PROMPT="You are a documentation reviewer. A developer is about to commit code changes.
+
+Current documentation file ($DOC_FILE):
+---
+$DOC_CONTENT
+---
+
+Staged diff (source files only):
+---
+$DIFF
+---
+
+Does '$DOC_FILE' need updating based on these changes?
+
+Only flag genuinely structural changes worth documenting: new or removed directories, new external APIs or services, new environment variables or secrets, changes to architecture or data flow, new scheduled jobs or background tasks, significant dependency additions, changed constraints or limits.
+
+Ignore: bug fixes, internal refactors, style changes, test additions, implementation details.
+
+Reply with exactly one of:
+- NO
+- YES: <concise bullet points of what specifically needs updating>"
+
+RESULT=$(printf '%s' "$PROMPT" | $LLM_CMD 2>/dev/null)
+
+if echo "$RESULT" | grep -qi "^YES"; then
+  echo ""
+  echo "  Staged changes may require updates to $DOC_FILE:"
+  echo "$RESULT" | sed 's/^YES:[[:space:]]*//' | sed 's/^- //' | sed 's/^/    - /'
+  echo ""
+  echo "  To skip this check: git commit --no-verify"
+  echo ""
+  exit 1
+fi
+
+exit 0

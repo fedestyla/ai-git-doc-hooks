@@ -1,0 +1,4 @@
+DOC_FILE=CLAUDE.md                        # doc file to check against
+WATCH_EXTENSIONS=ts,tsx,js,jsx,py,go,rs  # file types that trigger the check
+MAX_DIFF_CHARS=12000                      # max diff size sent to LLM
+LLM_CMD=claude -p                         # LLM CLI command
